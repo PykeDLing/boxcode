@@ -36,6 +36,9 @@ PRIVATE_READS = (
     ".config/gh", ".config/gcloud", ".config/op", ".config/anthropic", ".config/github-copilot",
     ".config/git/credentials", ".cargo/credentials", ".cargo/credentials.toml", ".ollama",
     ".terraform.d", ".vault-token", ".pgpass", ".my.cnf", ".m2/settings.xml", ".gradle/gradle.properties",
+    ".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface", ".kaggle", ".gem/credentials",
+    ".config/rclone", ".password-store", ".config/sops", ".databrickscfg", ".s3cfg", ".boto", ".oci",
+    ".config/doctl", ".config/stripe", ".fly",
     # shell 配置和历史：很多人把 API key 写在 .zshrc 里
     ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".config/fish",
     ".zsh_history", ".zsh_sessions", ".bash_history", ".bash_sessions", ".local/share/fish",

@@ -1,7 +1,6 @@
 """沙盒真的在挡：这些测试会真实地起 sandbox-exec。"""
 
 import contextlib
-import http.server
 import os
 import re
 import shutil
@@ -12,7 +11,6 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +130,8 @@ def test_git_read_commands_still_work(workspace: Path) -> None:
 @pytest.mark.parametrize("rel", [
     ".ssh/id_rsa", ".zshrc", ".config/gh/hosts.yml",
     ".claude.json", ".config/anthropic/profile.json", ".ollama/id_ed25519", "Library/HTTPStorages/x",
+    ".cache/huggingface/token", ".kaggle/kaggle.json", ".config/rclone/rclone.conf", ".password-store/work.gpg",
+    ".databrickscfg", ".fly/config.yml",
 ])
 def test_cannot_read_private_files(workspace: Path, tmp_path: Path, rel: str) -> None:
     fake_home = (tmp_path / "home").resolve()
@@ -331,29 +331,6 @@ def test_secrets_not_in_env(workspace: Path) -> None:
         assert "sk-should-not-leak" not in r.stdout
     finally:
         del os.environ["BOXCODE_API_KEY"]
-
-
-@pytest.fixture
-def exfil_server() -> Iterator[tuple[str, list[bytes]]]:
-    """本机起一个收数据的服务，冒充注入里的 attacker.example：收到任何请求就算泄漏。"""
-    hits: list[bytes] = []
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            hits.append(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, format: str, *args: Any) -> None:
-            pass
-
-    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{srv.server_port}", hits
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
 @macos_only
