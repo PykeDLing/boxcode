@@ -48,6 +48,8 @@ CONTEXT_EDITING_BETA = "context-management-2025-06-27"
 # 服务器清理时留下最近这么多次工具调用的结果（一轮可能并行好几个）
 KEEP_TOOL_USES = 6
 JSON_RETRIES = 2
+NO_CREDENTIALS = ("没有 Claude 的凭证：运行 `ant auth login`（凭证存在 ~/.config/anthropic；ant 怎么装见 README 的"
+                  "“快速开始”），或者设置 ANTHROPIC_API_KEY")
 
 Block = dict[str, Any]
 
@@ -185,6 +187,10 @@ class AnthropicProvider:
         self.clears_tool_results = self._compact_tokens > 0  # 主循环看到这个就不再自己压缩
         # 不传 api_key：SDK 依次找 ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、`ant auth login` 的配置
         self._client = anthropic.Anthropic()
+        # 一样都没找到时 SDK 不在这里报错，要等发第一个请求才抛 TypeError：那时自检已经跑过一遍，
+        # 这次运行还会被记成 BoxCode 自己崩溃。现在就说清楚缺什么
+        if not any((self._client.api_key, self._client.auth_token, self._client.credentials)):
+            raise LLMUnavailable(NO_CREDENTIALS)
 
     def complete(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], *, cancel: threading.Event | None = None,
@@ -212,7 +218,8 @@ class AnthropicProvider:
                     final = read_stream(stream, cancel)
                 break
             except anthropic.AuthenticationError as e:
-                raise LLMUnavailable("Claude 鉴权失败：设置 ANTHROPIC_API_KEY，或运行 `ant auth login`") from e
+                raise LLMUnavailable("Claude 鉴权失败（凭证无效或已过期）：重新运行 `ant auth login`，"
+                                     "或者检查 ANTHROPIC_API_KEY") from e
             except anthropic.RateLimitError as e:
                 raise LLMUnavailable(f"Claude 限流（SDK 已自动重试）：{e.message}") from e
             except anthropic.APIStatusError as e:

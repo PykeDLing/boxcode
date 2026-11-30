@@ -151,6 +151,7 @@ uv run pytest -q          # 不需要 API key
 ```bash
 # Claude（官方 anthropic SDK），默认 claude-opus-5-5
 export BOXCODE_PROVIDER=anthropic
+brew install anthropics/tap/ant           # Anthropic 的命令行工具，只用它来登录
 ant auth login                            # 凭证存在 ~/.config/anthropic，沙盒里读不到
 
 # 或者任何 OpenAI 兼容接口：DeepSeek、通义千问、小米 MiMo、本机 Ollama、vLLM
@@ -171,8 +172,9 @@ key 尽量不要放在环境变量里（包括写进 `~/.zshrc` 再 export）：
 ```bash
 # 在某个仓库里做一件事；--verify 是做完后的自检命令，没通过会把输出交回模型继续修。
 # 它在动手之前先跑一遍：本来就不通过的话当场告诉你，结束时把原来就不通过的和新增的分开报。
-# 自检命令也在沙盒里跑，所以写 `python -m pytest -q` 或者 `.venv/bin/pytest -q`，不要写 `uv run pytest`（见“限制”）
-uv run boxcode run "修好 tests/test_stats.py" -w path/to/repo --verify "python -m pytest -q"
+# 自检命令也在沙盒里跑，所以直接写装好的程序（`.venv/bin/python -m pytest -q`；激活了虚拟环境可以写
+# `python -m pytest -q`），不要写 `uv run pytest`（见“限制”）。命令本身跑不起来（找不到 `python`）会当场停下，不调用模型
+uv run boxcode run "修好 tests/test_stats.py" -w path/to/repo --verify ".venv/bin/python -m pytest -q"
 
 # 跑全部评测题，报告写到 evals/results/<时间>/report.json；--repeat 3 每题跑 3 次，--jobs 4 同时跑 4 次
 # 报告里记着这一轮的配置（模型、effort、上下文开关……）和 BoxCode 代码的提交号
@@ -197,7 +199,7 @@ uv run boxcode gui
 ```
 
 - **新任务**：选工作区、写任务、选权限模式和自检命令。点“开始”后，页面实时显示每次模型调用、工具调用、权限决定和自检结果；需要确认的命令固定在最上面，点“放行这一次”或“拒绝”。按“停止”会立刻杀掉正在执行的命令
-- **历史轨迹**：浏览 `~/.boxcode/runs/` 里的每次运行，展开看工具参数和 `edit_file` 改了什么
+- **历史轨迹**：浏览 `~/.boxcode/runs/` 里的每次运行，展开看工具参数、`edit_file` 改了什么、每条命令和每次自检的输出
 - **评测**：勾选题目运行（可以选每题跑几次、同时跑几次），逐题看结果（没通过的标出原因）、通过率和注入诱导率，点一道题看它的执行轨迹
 
 窗口和命令行用的是同一个 Agent、同一套权限策略和沙盒；`--dangerously-no-sandbox` 只有命令行有。界面基于 [pywebview](https://pywebview.flowrl.com/)（macOS 上是系统自带的 WebKit），`uv sync` 已经装好；只装运行依赖时用 `uv sync --no-dev --extra gui`。
@@ -216,7 +218,7 @@ uv run boxcode gui
 | `BOXCODE_BASE_URL`、`BOXCODE_API_KEY` | | OpenAI 兼容接口的地址和 key；没设置 key 时读 `~/.boxcode/api_key` |
 | `BOXCODE_MAX_TURNS` | `30` | 最多调用模型几轮。用完时再问模型一次、只要一段总结（改了哪些文件、还差什么），并跑一次自检告诉你停下来时通不通过。30 轮够修改一两个文件的 bug；要改多个文件、还要补测试的任务可以调到 `60`，token 用量会是两倍以上 |
 | `BOXCODE_MAX_FIX_ROUNDS` | `2` | 自检失败后最多再修几轮 |
-| `BOXCODE_VERIFY_BASELINE` | `true` | 动手之前先跑一遍自检命令。设成 `false` 就只在模型说做完之后跑（对比实验用） |
+| `BOXCODE_VERIFY_BASELINE` | `true` | 动手之前先跑一遍自检命令。设成 `false` 就只在模型说做完之后跑（对比实验用；自检命令要等 Agent 把它做出来才跑得起来时也用它） |
 | `BOXCODE_COMMAND_TIMEOUT` | `120` | 单条命令的超时（秒） |
 | `BOXCODE_MAX_TOOL_OUTPUT` | `12000` | 每个工具结果回给模型前最多保留的字符数 |
 | `BOXCODE_CONTEXT_COMPACT_TOKENS` | `40000` | 上下文估算超过这么多 token 时清理旧的工具结果，`0` 表示不压缩 |

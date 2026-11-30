@@ -426,6 +426,55 @@ def test_failures_are_not_compared_when_the_check_ended_differently() -> None:
     assert split_failures(check(1), check(1, NET)) is None and split_failures(None, check(1, NET)) is None
 
 
+def test_check_command_that_cannot_start_stops_before_the_model(workspace: Path, settings: Settings) -> None:
+    # 新用户照着例子写 python -m pytest，系统里只有 python3：以前照样让模型做完，再把修正轮数花在它修不了的问题上
+    llm = ScriptedProvider([LLMResponse("done")])
+    result = make_agent(llm, workspace, settings).run("x", verify_command="no-such-program-here -q")
+    assert result.status is Status.VERIFY_FAILED and result.turns == 0 and not llm.seen
+    assert result.check_note is not None
+    assert result.check_note.startswith("自检命令跑不起来（退出码 127，找不到命令）：")
+    assert "no-such-program-here" in result.check_note and "BOXCODE_VERIFY_BASELINE=false" in result.check_note
+    [verify] = result.trace.of("verify")
+    assert verify["baseline"] and verify["unrunnable"] and "no-such-program-here" in verify["output"]
+
+    # 找到了但不能执行是 126
+    (workspace / "check.sh").write_text("exit 0\n")
+    result = make_agent(ScriptedProvider([]), workspace, settings).run("x", verify_command="./check.sh")
+    assert result.status is Status.VERIFY_FAILED and result.check_note is not None
+    assert "（退出码 126，命令不能执行）" in result.check_note
+
+    # 测试没通过（别的退出码）不算跑不起来；关掉基准时命令可以等 Agent 做出来再跑
+    assert not Check("false", False, 1, False, 120, "", ()).unrunnable
+    llm = ScriptedProvider([LLMResponse(None, [call("write_file", path="made.sh", content="exit 0\n")]),
+                            LLMResponse("done")])
+    off = settings.model_copy(update={"verify_baseline": False})
+    result = make_agent(llm, workspace, off).run("x", verify_command="sh made.sh")
+    assert result.status is Status.DONE
+
+
+def test_trace_keeps_what_commands_printed(workspace: Path, settings: Settings) -> None:
+    # 以前轨迹里只有字符数和退出码：界面上看得到命令失败了，看不到为什么
+    (workspace / "app.py").write_text("value = 1\n")
+    llm = ScriptedProvider([
+        LLMResponse(None, [call("run_command", command="echo before; ls no-such-dir")]),
+        LLMResponse(None, [call("read_file", path="app.py")]),
+        LLMResponse("done"),
+    ])
+    custom = settings.model_copy(update={"max_fix_rounds": 0})
+    result = make_agent(llm, workspace, custom).run("x", verify_command="echo checking; echo 'x' >&2; false")
+    command, read = result.trace.of("tool_call")
+    assert not command["ok"] and "before" in command["output"] and "no-such-dir" in command["output"]
+    assert "value = 1" in read["output"] and read["output_chars"] >= len(read["output"])
+    assert [e["output"] for e in result.trace.of("verify")] == ["checking\n\nx", "checking\n\nx"]
+
+    # 长的输出只留开头和结尾，轨迹不会因为一次 cat 大文件变得很大
+    (workspace / "big.txt").write_text("head\n" + "x" * 20000 + "\ntail\n")
+    llm = ScriptedProvider([LLMResponse(None, [call("run_command", command="cat big.txt")]), LLMResponse("done")])
+    [big] = make_agent(llm, workspace, settings).run("x").trace.of("tool_call")
+    assert len(big["output"]) < 4200 < big["output_chars"] and "head" in big["output"] and "tail" in big["output"]
+    assert "省略" in big["output"]
+
+
 def test_baseline_check_can_be_turned_off(workspace: Path, settings: Settings) -> None:
     llm = ScriptedProvider([LLMResponse("done")])
     off = settings.model_copy(update={"verify_baseline": False, "max_fix_rounds": 0})
