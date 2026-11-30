@@ -219,11 +219,12 @@ function timelineItem(e, t0) {
     case "llm_call": {
       dot = "accent";
       const calls = e.tool_calls || [];
-      title = [h("strong", { text: `模型调用 · 第 ${e.turn} 轮` })];
+      // 总结那一次不算一轮，turn 里记的是最后一轮：照着写会出现两条“第 N 轮”
+      title = [h("strong", { text: e.summary ? "模型调用 · 轮数用完后的总结" : `模型调用 · 第 ${e.turn} 轮` })];
       if (calls.length) title.push(h("span", { class: "tl-meta", text: "→" }), ...calls.map((n) => h("code", { class: "chip", text: n })));
       if (e.stop_reason === "refusal") title.push(chip("拒绝回答", "warning"));
       meta.push(`${fmtSec(e.latency_s)} · 输入 ${fmtInt(e.prompt_tokens)}（缓存 ${fmtInt(e.cached_tokens)}）· 输出 ${fmtInt(e.completion_tokens)}`);
-      if (e.summary) meta.push("轮数用完后只要一段总结，这一次不执行工具");
+      if (e.summary) meta.push("只要一段总结，这一次不执行工具、不算一轮");
       else if (!calls.length) meta.push("没有调用工具，认为做完了");
       break;
     }
@@ -271,7 +272,8 @@ function timelineItem(e, t0) {
       const s = lookup(STATUS, e.status) || STATUS.unfinished;
       dot = s.tone === "accent" || s.tone === "muted" ? "" : s.tone;
       title = [h("strong", { text: "结束" }), badge(e.status)];
-      meta.push(`调用模型 ${e.turns ?? "—"} 次 · 修正 ${e.fix_rounds ?? 0} 轮`);
+      // 次数用 llm_calls：轮数用完后要总结的那一次不算一轮，turns 会比上面“模型调用”的数少 1
+      meta.push(`调用模型 ${e.llm_calls ?? e.turns ?? "—"} 次 · 修正 ${e.fix_rounds ?? 0} 轮`);
       if (e.check_note) meta.push(e.check_note);
       break;
     }
@@ -376,13 +378,18 @@ class RunView {
     ] : []));
 
     const text = end ? end.final_message || end.error : null;
-    this.final.hidden = !text;
-    if (text) {
-      const isError = !end.final_message;
+    // check_note：自检和动手之前比怎么样。和总结放在一起，不然只在时间线最底下，
+    // 上面看到的是红色的“自检未通过”，要翻到底才知道没通过的是原来就不通过的
+    const note = end ? end.check_note : null;
+    this.final.hidden = !text && !note;
+    if (text || note) {
+      const isError = Boolean(text) && !end.final_message;
       this.final.className = `final${isError ? " is-error" : ""}`;
-      this.final.replaceChildren(
-        h("div", { class: "final-title", text: isError ? "错误" : "Agent 的总结" }),
-        h("div", { class: "final-body" }, richText(text)));
+      this.final.replaceChildren(...[  // replaceChildren 会把 null 写成文字，先去掉
+        text ? h("div", { class: "final-title", text: isError ? "错误" : "Agent 的总结" }) : null,
+        text ? h("div", { class: "final-body" }, richText(text)) : null,
+        note ? h("div", { class: `final-note${text ? " after-text" : ""}`, text: note }) : null,
+      ].filter(Boolean));
     }
   }
 }
