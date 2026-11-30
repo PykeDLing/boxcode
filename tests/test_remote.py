@@ -25,7 +25,9 @@ Connect = Callable[[str], Any]
 def connect(tmp_path: Path) -> Iterator[Connect]:
     """connect(源码)：在“被测进程”里导入这段源码，返回测试进程这边拿到的模块代理。"""
     saved_path = list(sys.path)
-    fds: list[int] = []
+    tester_fds: list[int] = []
+    worker_fds: list[int] = []
+    workers: list[threading.Thread] = []
     names: list[str] = []
 
     def make(source: str) -> Any:
@@ -33,15 +35,23 @@ def connect(tmp_path: Path) -> Iterator[Connect]:
         (tmp_path / f"{name}.py").write_text(source)
         tester_r, worker_w = os.pipe()
         worker_r, tester_w = os.pipe()
-        fds.extend([tester_r, tester_w, worker_r, worker_w])
+        tester_fds.extend([tester_r, tester_w])
+        worker_fds.extend([worker_r, worker_w])
         names.append(name)
         worker = Channel(worker_r, worker_w, WORKER_OPS, tracebacks=True, exports_only=False)
-        threading.Thread(target=worker.serve, daemon=True).start()
+        workers.append(threading.Thread(target=worker.serve, daemon=True))
+        workers[-1].start()
         tester = Channel(tester_r, tester_w, OPS, tracebacks=False, exports_only=True)
         return tester.request("import", name, [str(tmp_path)])
 
     yield make
-    for fd in fds:  # 先关掉测试进程那端，被测进程的 serve 读到 EOF 就退出
+    for fd in tester_fds:  # 先关掉测试进程那端，被测进程的 serve 读到 EOF 就退出
+        os.close(fd)
+    # 等 serve 退出再关它那一端：连着关的话，线程可能还没从 read 里出来描述符就没了，
+    # 它在线程里抛 EBADF，pytest 把这个异常算到后面随便哪个测试头上（CI 上碰到过）
+    for thread in workers:
+        thread.join(timeout=5)
+    for fd in worker_fds:
         os.close(fd)
     sys.path[:] = saved_path
     for name in names:

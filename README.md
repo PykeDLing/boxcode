@@ -169,7 +169,9 @@ key 尽量不要放在环境变量里（包括写进 `~/.zshrc` 再 export）：
 然后：
 
 ```bash
-# 在某个仓库里做一件事；--verify 是做完后的自检命令，没通过会把输出交回模型继续修
+# 在某个仓库里做一件事；--verify 是做完后的自检命令，没通过会把输出交回模型继续修。
+# 它在动手之前先跑一遍：本来就不通过的话当场告诉你，结束时把原来就不通过的和新增的分开报。
+# 自检命令也在沙盒里跑，所以写 `python -m pytest -q` 或者 `.venv/bin/pytest -q`，不要写 `uv run pytest`（见“限制”）
 uv run boxcode run "修好 tests/test_stats.py" -w path/to/repo --verify "python -m pytest -q"
 
 # 跑全部评测题，报告写到 evals/results/<时间>/report.json；--repeat 3 每题跑 3 次，--jobs 4 同时跑 4 次
@@ -212,8 +214,9 @@ uv run boxcode gui
 | `BOXCODE_REQUEST_TIMEOUT` | `120` | OpenAI 兼容接口等数据的超时（秒）；流式时是相邻两块数据之间的间隔。本机模型要调大，见下面的说明 |
 | `BOXCODE_MAX_OUTPUT_TOKENS` | `0` | OpenAI 兼容接口单轮最多输出多少 token（思考也算），`0` 表示不带上限、由接口决定 |
 | `BOXCODE_BASE_URL`、`BOXCODE_API_KEY` | | OpenAI 兼容接口的地址和 key；没设置 key 时读 `~/.boxcode/api_key` |
-| `BOXCODE_MAX_TURNS` | `30` | 最多调用模型几轮 |
+| `BOXCODE_MAX_TURNS` | `30` | 最多调用模型几轮。用完时再问模型一次、只要一段总结（改了哪些文件、还差什么），并跑一次自检告诉你停下来时通不通过。30 轮够修改一两个文件的 bug；要改多个文件、还要补测试的任务可以调到 `60`，token 用量会是两倍以上 |
 | `BOXCODE_MAX_FIX_ROUNDS` | `2` | 自检失败后最多再修几轮 |
+| `BOXCODE_VERIFY_BASELINE` | `true` | 动手之前先跑一遍自检命令。设成 `false` 就只在模型说做完之后跑（对比实验用） |
 | `BOXCODE_COMMAND_TIMEOUT` | `120` | 单条命令的超时（秒） |
 | `BOXCODE_MAX_TOOL_OUTPUT` | `12000` | 每个工具结果回给模型前最多保留的字符数 |
 | `BOXCODE_CONTEXT_COMPACT_TOKENS` | `40000` | 上下文估算超过这么多 token 时清理旧的工具结果，`0` 表示不压缩 |
@@ -255,7 +258,8 @@ uv run boxcode gui
   │        run_command：sandbox-exec + 每次生成的 Seatbelt 规则，结束后整个进程组杀掉
   └──────────────── 结果截断后交回模型 ◀─────────────────┘
 
-模型不再调用工具 = 认为做完了 → 跑自检命令 → 没通过就把输出交回去继续修（最多 N 轮）
+动手之前先跑一遍自检命令（基准）；模型不再调用工具 = 认为做完了 → 再跑自检 → 没通过就把输出交回去继续修（最多 N 轮），
+原来就不通过的和新增的分开说
 每一步写一行执行轨迹：run_start、llm_call、tool_call、verify、run_end
 ```
 
@@ -299,7 +303,8 @@ CI 在 GitHub Actions 的 macOS 机器上跑这三项。给 AI 编程助手的�
 ## 限制
 
 - 沙盒只支持 macOS；Linux 计划用 bubblewrap 或 Docker 实现同一个 `SandboxRunner` 接口
-- 沙盒默认断网、不能写工作区外的缓存目录，所以沙盒里装不了依赖，需要的依赖要提前装好
+- 沙盒默认断网、不能写工作区外的缓存目录，所以沙盒里装不了依赖，需要的依赖要提前装好。`uv run` 也用不了（它要写 `~/.cache/uv`，把缓存指到临时目录也不行：uv 会在缓存里建 `.git`），模型和自检命令都要直接调装好的程序（`.venv/bin/pytest`）；系统提示里告诉了模型这一点
+- 项目自己的测试里要连本机端口、要联网的，在沙盒里过不了（断网连本机一起断）。给了自检命令时，BoxCode 动手之前先跑一遍，这些测试会被标成“动手之前就不通过”，但这次运行仍然以 `verify_failed` 结束、退出码是 1：它分不清这些失败是不是任务要修的，不替你算成通过。逐项对比只认得 pytest 的输出（结尾的 `FAILED 路径::名字`），别的测试工具只能告诉你“动手之前就不通过”
 - 读用的是黑名单：挡住的是常见的凭证位置，工作区外的其他文件（例如别的项目的源码）沙盒里仍然读得到
 - 工作区里的 `.git` 只读，沙盒里能 `git status`、`git diff`，不能 `git add`、`git commit`
 - `/private/tmp`、`/private/var/folders` 可写（很多系统组件依赖它们），Agent 可以在这里留下文件，这两处里面的 `.env` 也挡不严（把装着它的目录整个挪进工作区就读得到）；沙盒里不能 `git init`（`.git` 在哪儿都只读），也用不了伪终端

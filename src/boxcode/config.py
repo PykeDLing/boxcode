@@ -39,6 +39,7 @@ ENV_VARS: dict[str, str] = {
     "home": "BOXCODE_HOME",
     "max_turns": "BOXCODE_MAX_TURNS",
     "max_fix_rounds": "BOXCODE_MAX_FIX_ROUNDS",
+    "verify_baseline": "BOXCODE_VERIFY_BASELINE",
     "command_timeout_s": "BOXCODE_COMMAND_TIMEOUT",
     "max_tool_output": "BOXCODE_MAX_TOOL_OUTPUT",
     "context_compact_tokens": "BOXCODE_CONTEXT_COMPACT_TOKENS",
@@ -82,6 +83,8 @@ class Settings(BaseModel):
     max_turns: int = Field(default=30, ge=1)
     # 跑完后自检失败，最多再给模型几次修正机会
     max_fix_rounds: int = Field(default=2, ge=0)
+    # 动手之前先跑一遍自检命令，结束时把“原来就不通过的”和“新增的”分开报。关掉就和以前一样只在结束时跑（对比实验用）
+    verify_baseline: bool = True
     command_timeout_s: int = Field(default=120, ge=1)
     # 工具结果回给模型前截断到这么多字符，防止上下文被一次输出撑爆
     max_tool_output: int = Field(default=12000, ge=1000)

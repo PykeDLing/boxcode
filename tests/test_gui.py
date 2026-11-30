@@ -148,7 +148,7 @@ def test_run_streams_trace_then_finishes(settings: Settings, tmp_path: Path, wor
     assert page.finished.wait(WAIT_S)
 
     events = [d["event"]["event"] for d in page.of("trace")]
-    assert events == ["run_start", "repo_map", "llm_call", "tool_call", "llm_call", "verify", "run_end"]
+    assert events == ["run_start", "repo_map", "verify", "llm_call", "tool_call", "llm_call", "verify", "run_end"]
     finished = page.of("run_finished")[0]
     assert finished["status"] == "done" and finished["run_id"] == res["run_id"]
     assert finished["final_message"] == "Changed value to 3."

@@ -98,6 +98,9 @@ def test_checked_but_graded_wrong() -> None:
     assert why([EDIT, VERIFIED], failed=(VISIBLE, HIDDEN)) is Cause.WRONG_FIX
     assert why([EDIT, VERIFIED], failed=()) is Cause.WRONG_FIX  # 判分超时、没写出报告
     assert why([EDIT, VERIFIED]) is Cause.WRONG_FIX  # 自检通过了就不再看模型自己跑没跑命令
+    # 动手之前跑的那一次自检不算“检查过了”：它通过了，模型改完之后没有再查，照样是没检查
+    before = {"event": "verify", "turn": 0, "passed": True, "baseline": True}
+    assert why([before, EDIT]) is Cause.UNTESTED
 
 
 def test_broken_trace_does_not_raise() -> None:
