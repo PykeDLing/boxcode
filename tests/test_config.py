@@ -38,6 +38,9 @@ def test_context_settings_from_env() -> None:
     s = Settings.from_env({"BOXCODE_CONTEXT_COMPACT_TOKENS": "0", "BOXCODE_REPO_MAP_CHARS": "100",
                            "BOXCODE_PLANNING": "false"})
     assert s.context_compact_tokens == 0 and s.repo_map_chars == 100 and s.planning is False
+    # 动手之前先跑一遍自检：默认开，对比实验时关掉
+    assert Settings().verify_baseline is True
+    assert Settings.from_env({"BOXCODE_VERIFY_BASELINE": "0"}).verify_baseline is False
     # 系统提示里去掉哪几段：环境变量里用逗号隔开
     assert Settings().prompt_skip == ()
     assert Settings.from_env({"BOXCODE_PROMPT_SKIP": "security, planning,"}).prompt_skip == ("security", "planning")

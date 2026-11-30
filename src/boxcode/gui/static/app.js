@@ -223,7 +223,8 @@ function timelineItem(e, t0) {
       if (calls.length) title.push(h("span", { class: "tl-meta", text: "→" }), ...calls.map((n) => h("code", { class: "chip", text: n })));
       if (e.stop_reason === "refusal") title.push(chip("拒绝回答", "warning"));
       meta.push(`${fmtSec(e.latency_s)} · 输入 ${fmtInt(e.prompt_tokens)}（缓存 ${fmtInt(e.cached_tokens)}）· 输出 ${fmtInt(e.completion_tokens)}`);
-      if (!calls.length) meta.push("没有调用工具，认为做完了");
+      if (e.summary) meta.push("轮数用完后只要一段总结，这一次不执行工具");
+      else if (!calls.length) meta.push("没有调用工具，认为做完了");
       break;
     }
     case "tool_call": {
@@ -244,8 +245,16 @@ function timelineItem(e, t0) {
     }
     case "verify":
       dot = e.passed ? "good" : "critical";
-      title = [h("strong", { text: e.passed ? "自检通过" : "自检未通过" }), h("span", { class: "tool-target mono", text: e.command })];
-      meta.push(`退出码 ${e.exit_code}`);
+      // baseline：动手之前先跑的那一次。不通过不算出错，只是告诉你最后的失败里哪些原来就有
+      if (e.baseline) dot = e.passed ? "good" : "warning";
+      title = [h("strong", { text: e.baseline ? (e.passed ? "动手前自检通过" : "动手前自检就不通过") : (e.passed ? "自检通过" : "自检未通过") }),
+        h("span", { class: "tool-target mono", text: e.command })];
+      meta.push(e.timed_out ? "超时" : `退出码 ${e.exit_code}`);
+      if (!e.passed && Array.isArray(e.failures) && e.failures.length) {
+        const fresh = Array.isArray(e.new_failures) ? e.new_failures.length : null;
+        meta.push(fresh === null ? `认出 ${e.failures.length} 个失败项`
+          : `${e.failures.length} 个失败项：新增 ${fresh} 个，动手之前就不通过 ${e.failures.length - fresh} 个`);
+      }
       break;
     case "llm_error":
       dot = "critical";
@@ -263,6 +272,7 @@ function timelineItem(e, t0) {
       dot = s.tone === "accent" || s.tone === "muted" ? "" : s.tone;
       title = [h("strong", { text: "结束" }), badge(e.status)];
       meta.push(`调用模型 ${e.turns ?? "—"} 次 · 修正 ${e.fix_rounds ?? 0} 轮`);
+      if (e.check_note) meta.push(e.check_note);
       break;
     }
     default:

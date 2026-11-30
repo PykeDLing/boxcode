@@ -180,7 +180,8 @@ def _submitted(
     events: Sequence[Mapping[str, Any]], calls: Sequence[_Call], failed_tests: Sequence[str], hidden: Sequence[str],
 ) -> Attribution:
     """改了文件，模型说做完了，判分没过。"""
-    verified = _last(events, "verify").get("passed") is True
+    # 动手之前跑的那一次（baseline）不算：要看的是模型说做完之后的自检
+    verified = _last([e for e in events if not e.get("baseline")], "verify").get("passed") is True
     if not verified:  # 没有自检命令：只能看它自己查没查
         last_write = max((i for i, c in enumerate(calls) if c.tool in WRITE_TOOLS and c.ok), default=-1)
         checks = [c for c in calls[last_write + 1:] if c.tool == RunCommand.name and not c.denied]

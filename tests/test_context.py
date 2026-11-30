@@ -19,6 +19,10 @@ def test_prompt_describes_actual_sandbox(workspace: Path) -> None:
     assert "only write inside the workspace" in default and "network is off" in default
     assert "read-only sandbox" in system_prompt(workspace, ExecutionPolicy(ApprovalMode.READ_ONLY))
     assert "network is available" in system_prompt(workspace, ExecutionPolicy(allow_network=True))
+    # 真实任务里量到的两处：uv run 在沙盒里跑不通（3 个任务的第一条命令）；要开本机套接字的测试过不了
+    assert "`uv run`" in default and ".venv/bin/pytest" in default and "localhost included" in default
+    assert "`uv run`" in system_prompt(workspace, ExecutionPolicy(ApprovalMode.READ_ONLY))
+    assert "`uv run`" not in system_prompt(workspace, ExecutionPolicy(sandboxed=False))
     assert "WITHOUT a sandbox" in system_prompt(workspace, ExecutionPolicy(sandboxed=False))
     # 没有沙盒时只读模式只能靠提示
     no_box_ro = system_prompt(workspace, ExecutionPolicy(ApprovalMode.READ_ONLY, sandboxed=False))

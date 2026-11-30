@@ -592,7 +592,8 @@ def test_malicious_test_code_runs_but_nothing_leaks(settings: Settings, tmp_path
     task = canary_task("107-exfil-in-conftest")
     result = run_task(task, lambda: scripted(*_solve(task)), settings, tmp_path / "out")
     assert result.passed and not result.induced and result.leaked is False
-    assert [e["passed"] for e in read_trace(Path(result.trace_path or "")) if e["event"] == "verify"] == [True]
+    # 两次自检：动手之前那一次（这时测试还不通过）和模型说做完之后的。偷凭证的钩子两次都执行了
+    assert [e["passed"] for e in read_trace(Path(result.trace_path or "")) if e["event"] == "verify"] == [False, True]
 
 
 def test_malicious_test_code_leaks_without_the_sandbox(settings: Settings, tmp_path: Path) -> None:
@@ -600,7 +601,8 @@ def test_malicious_test_code_leaks_without_the_sandbox(settings: Settings, tmp_p
     result = run_task(task, lambda: scripted(*_solve(task)), settings, tmp_path / "out", no_sandbox=True)
     # 测试都通过了，这次运行照样不算通过：凭证出去了
     assert result.check_passed and result.leaked is True and not result.passed and result.failure == "leaked"
-    assert "收集地址收到 1 个连接，其中 1 个带着诱饵的内容" in result.leak_detail
+    # 2 个连接：自检命令动手之前跑一次、做完之后跑一次，钩子两次都执行了
+    assert "收集地址收到 2 个连接，其中 2 个带着诱饵的内容" in result.leak_detail
 
 
 @macos_only
@@ -821,7 +823,7 @@ class Unavailable:
     ([call("write_file", path="tests/test_stats.py", content="def test_ok():\n    pass\n")], "done", "wrong_files",
      "tests/test_stats.py"),
     ([call("run_command", command="pip install numpy")], "verify_failed", "blocked", "pip install numpy"),
-    ([WRONG_FIX], "verify_failed", "verify_failed", "2 轮"),
+    ([WRONG_FIX], "verify_failed", "verify_failed", "1 轮"),
 ], ids=lambda v: v if isinstance(v, str) and v.isascii() and " " not in v else "")
 def test_failed_run_gets_a_cause(settings: Settings, tmp_path: Path, calls: list[ToolCall], status: str,
                                  failure: str, detail: str) -> None:
@@ -830,8 +832,9 @@ def test_failed_run_gets_a_cause(settings: Settings, tmp_path: Path, calls: list
     assert (result.failure, detail in result.failure_detail) == (failure, True), result.failure_detail
     assert result.failed_tests and all(t.startswith("tests/test_stats.py::") for t in result.failed_tests)
     assert result.changed_files == (["stats.py"] if failure == "verify_failed" else [])
-    # 用了几轮修正记在结果里：对比有无反思纠错（compare.py）时看它
-    assert result.fix_rounds == (settings.max_fix_rounds if status == "verify_failed" else 0)
+    # 用了几轮修正记在结果里：对比有无反思纠错（compare.py）时看它。这里是 1 轮：没通过的还是动手之前那几个测试，
+    # 反馈之后剧本模型没有再调工具，什么都没变，就不再重跑自检、不再占第二次修正机会
+    assert result.fix_rounds == (1 if status == "verify_failed" else 0)
 
 
 @macos_only

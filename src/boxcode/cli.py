@@ -95,6 +95,14 @@ def run(
         agent = Agent(provider(settings), workspace.resolve(), settings, execution, approver=partial(ask_user, status))
     except (UnsafeWorkspace, RuntimeError) as e:  # 工作区不安全，或者不是 macOS（没有沙盒）
         raise fail(str(e)) from e
+
+    def on_event(event: dict[str, Any]) -> None:
+        # 动手之前自检就不通过：现在就说，不等到最后（传了在沙盒里跑不了的自检命令，这时就看得出来）
+        if event["event"] == "verify" and event.get("baseline") and not event["passed"]:
+            why = "超时" if event["timed_out"] else f"退出码 {event['exit_code']}"
+            console.print(f"[yellow]自检命令在动手之前就不通过（{why}）[/]：结束时会把原来就不通过的和新增的分开报")
+
+    agent.trace.listener = on_event
     try:
         with status:
             result = agent.run(task, verify_command=verify)
@@ -104,6 +112,8 @@ def run(
     console.rule(f"[bold]{result.status.value}[/]")
     if result.final_message:
         console.print(result.final_message, markup=False)
+    if result.check_note:
+        console.print(result.check_note, markup=False, style="yellow")
     console.print(f"[dim]{escape(json.dumps(result.trace.summary(), ensure_ascii=False))}[/]")
     console.print(f"[dim]轨迹：{escape(str(result.trace.path))}[/]")
     if result.trace.write_error:

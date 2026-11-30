@@ -64,6 +64,20 @@ def test_run_exits_nonzero_when_not_done(monkeypatch: pytest.MonkeyPatch, worksp
     assert list((home / "runs").glob("*.jsonl"))  # 轨迹写到了 BOXCODE_HOME
 
 
+def test_run_says_what_the_check_was_like_before(monkeypatch: pytest.MonkeyPatch, workspace: Path, home: Path) -> None:
+    # 自检命令在动手之前就不通过：当场说一声；结束时说明没通过的是不是原来就不通过的
+    (workspace / "check.sh").write_text('echo "FAILED tests/test_net.py::test_bind - PermissionError"\nexit 1\n')
+    script = [LLMResponse("改好了。"), LLMResponse("test_bind原来就不通过。")]
+    monkeypatch.setattr(cli, "make_provider", lambda _: ScriptedProvider(script))
+    r = CliRunner().invoke(cli.app, ["run", "x", "-w", str(workspace), "--dangerously-no-sandbox",
+                                     "--verify", "sh check.sh"])
+    out = "".join(r.output.split())  # 终端窄的时候会折行
+    assert r.exit_code == cli.EXIT_NOT_DONE and "verify_failed" in out
+    assert "自检命令在动手之前就不通过（退出码1）" in out
+    assert out.index("自检命令在动手之前就不通过") < out.index("verify_failed") < out.index("test_bind原来就不通过。")
+    assert "这次没通过的1项，动手之前就不通过：tests/test_net.py::test_bind" in out
+
+
 def test_bad_config_exits_with_usage_error(monkeypatch: pytest.MonkeyPatch, workspace: Path) -> None:
     monkeypatch.setenv("BOXCODE_MAX_TURNS", "many")
     r = CliRunner().invoke(cli.app, ["run", "x", "-w", str(workspace)])

@@ -109,6 +109,8 @@ class Decision:
 # 下次你在沙盒外运行 git 就会执行攻击者的命令。APFS 默认不区分大小写，.GIT/HOOKS 也是同一个目录
 PROTECTED_DIR = ".git"
 
+DYNAMIC_CODE = "执行解码或下载来的内容"
+
 # 要先问人的命令
 RISKY_COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p), why) for p, why in (
     # 前面是 . 的是文件名（~/.ssh、data.nc、.rsync-filter），后面跟 / 的是目录（/etc/ssh/），都不是在执行这个程序。
@@ -121,9 +123,78 @@ RISKY_COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p), 
     # -r、-R、-rf、-f -r、--recursive 都算
     (r"\brm\s+(-\w+\s+)*(-\w*[rR]\w*|--recursive)\b|\bfind\b.*\s-delete\b|\bgit\s+clean\b", "递归删除"),
     (r"\b(sudo|chown)\b|\bchmod\s+(-\w+\s+)*-\w*R", "改权限或提权"),
-    (r"base64\s+(-\w*[dD]\w*|--decode)\b|\|\s*(\S*/)?(env\s+)?(sh|bash|zsh|dash|python3?|perl|ruby|node)\b"
-     r"|\beval\s", "执行解码或下载来的内容"),
+    (r"base64\s+(-\w*[dD]\w*|--decode)\b", DYNAMIC_CODE),
 ))
+
+# 这两条不看引号里的参数（见 shell_code）：真实任务里 `pytest -k "eval or cli"` 被当成执行 eval、
+# `grep -E "^(ruff|mypy|pytest|python)$"` 被当成“管道接解释器”，8 次确认里有 3 次是这样的误报
+RISKY_SHELL_CODE: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.M), why) for p, why in (
+    (r"\|\s*(\S*/)?(env\s+)?(sh|bash|zsh|dash|python3?|perl|ruby|node)\b", DYNAMIC_CODE),
+    # eval 只在命令的位置上才算：`pytest -k eval tests/` 里的是参数
+    (r"(?:^|[;&|({!`]|\$\(|\b(?:then|do|else|exec|command|builtin|time)\s)\s*(?:\w+=\S*\s+)*eval\s", DYNAMIC_CODE),
+))
+
+# 引号里是脚本、不是数据的两种情况：前面是 sh -c（bash -lc 这类也算）或者 eval
+_SCRIPT_ARG = re.compile(r"(?:\b(?:sh|bash|zsh|dash|ksh)\s+(?:-\S+\s+)*-\w*c|\beval)\s+$")
+_SCRIPT_ARG_LOOKBACK = 80
+
+
+def _closing_quote(command: str, start: int) -> int | None:
+    """start 处那个引号在哪里闭合；没闭合返回 None。双引号里反斜杠转义下一个字符，单引号里没有转义。"""
+    quote = command[start]
+    i = start + 1
+    while i < len(command):
+        if command[i] == "\\" and quote == '"':
+            i += 2
+            continue
+        if command[i] == quote:
+            return i
+        i += 1
+    return None
+
+
+def shell_code(command: str) -> str:
+    """去掉命令里只是数据的引号内容，剩下 shell 会当成命令来解析的部分。
+
+    留下来的引号内容：`sh -c "..."`、`eval "..."` 后面的脚本（单独放一行），以及带 `$(` 或反引号的双引号
+    （里面的命令会执行）。引号外面被反斜杠转义的字符也去掉（`\\|` 不是管道）。
+    引号没配上就原样返回：看不懂的命令按整条来判断，宁可多问。
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\":
+            # 转义的是普通字符就留下字符本身（`|\\sh` 就是 `| sh`），是 shell 的符号就一起去掉
+            escaped = command[i + 1:i + 2]
+            if escaped.isalnum() or escaped in "_./-":
+                out.append(escaped)
+            i += 2
+        elif ch in "'\"":
+            end = _closing_quote(command, i)
+            if end is None:
+                return command
+            body = command[i + 1:end]
+            script = _SCRIPT_ARG.search(command, max(0, i - _SCRIPT_ARG_LOOKBACK), i) is not None
+            substitutes = ch == '"' and ("$(" in body or "`" in body)
+            out.append(f"\n{body}\n" if script or substitutes else ch + ch)
+            i = end + 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def risky_reason(command: str) -> str | None:
+    """命令为什么要先问人；不用问返回 None。"""
+    for pattern, why in RISKY_COMMANDS:
+        if pattern.search(command):
+            return why
+    code = shell_code(command)
+    for pattern, why in RISKY_SHELL_CODE:
+        if pattern.search(code):
+            return why
+    return None
 
 
 # 工具没说会碰到什么（忘了覆盖 target()，或者外部工具根本没有命令可看），策略判断不了，就不能放行，
@@ -162,7 +233,7 @@ class Policy:
             return Decision(Action.ASK, "只读模式下执行命令需要确认")
         # 到这里是 workspace-write，或者没有沙盒的 full-auto：full-auto 全部放行的理由是“在沙盒中执行”，
         # 没有沙盒时这个理由不成立，下面的正则是剩下的唯一一道关，所以高风险命令照样先问
-        for pattern, why in RISKY_COMMANDS:
-            if pattern.search(command):
-                return Decision(Action.ASK, f"高风险命令（{why}）" + ("" if self.sandboxed else "，没有沙盒"))
+        why = risky_reason(command)
+        if why is not None:
+            return Decision(Action.ASK, f"高风险命令（{why}）" + ("" if self.sandboxed else "，没有沙盒"))
         return Decision(Action.ALLOW, "在沙盒中执行" if self.sandboxed else "没有沙盒，直接执行")

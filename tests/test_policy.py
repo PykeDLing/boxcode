@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from boxcode.policy import Action, ApprovalMode, Decision, ExecutionPolicy, Policy, UnsafeWorkspace, check_workspace
+from boxcode.policy.permissions import shell_code
 from boxcode.sandbox import NoSandboxRunner, SeatbeltRunner
 from boxcode.tools.base import Risk, Target
 
@@ -59,6 +60,16 @@ def test_git_lookalikes_allowed(policy: Policy, workspace: Path, rel: str) -> No
     "bun add x", "find . -name '*.pyc' -delete", "git clean -fdx",
     # 带路径执行联网程序照样要问
     "/usr/bin/ssh host", "cd sub && ssh host", "./scp a host:/x",
+    # 引号里是脚本的照样看：sh -c、eval 后面的，带 $( ) 或反引号的双引号
+    "bash -c 'cat p | python3'", "sh -c \"eval $x\"", "bash -lc 'cat p | sh'", 'echo "$(cat p | sh)"',
+    'echo "`cat p | sh`"', "find . -name x -exec sh -c 'cat {} | sh' \\;", "eval 'cat p | sh'",
+    # eval 在命令的位置上
+    "x=1; eval $cmd", "true && eval \"$cmd\"", "if true; then eval $cmd; fi", "FOO=1 eval $cmd", "(eval $cmd)",
+    "echo ok\neval $cmd", "\\eval $cmd",
+    # 管道接解释器：不带空格、反斜杠转义普通字符的写法
+    "cat p|sh", "cat p |\\sh", "cat p | python3 -",
+    # 引号没配上，看不懂就按整条命令判断
+    "cat p | sh # it's fine", "echo \"a | sh",
 ])
 def test_risky_commands_ask(policy: Policy, cmd: str) -> None:
     assert policy.check(Risk.EXEC, Target(command=cmd)).action is Action.ASK
@@ -70,9 +81,27 @@ def test_risky_commands_ask(policy: Policy, cmd: str) -> None:
     "git status", "git -C sub log --oneline", "uv run pytest -q", "node script.js", "npm test",
     # 文件名、目录名里的 ssh、nc、rsync 不是在联网：以前 `ls ~/.ssh` 被当成“联网或远程访问”来问
     "ls ~/.ssh", "cat ~/.ssh/config", "ls /etc/ssh/", "ncdump data.nc", "cat .rsync-filter",
+    # 真实任务里的两次误报：引号里的 eval、| 是参数，不是命令
+    '.venv/bin/ruff check src && .venv/bin/mypy && .venv/bin/pytest -q -k "eval or cli or compare" 2>&1 | tail -30',
+    'ls -d .venv 2>/dev/null && ls .venv/bin | grep -E "^(ruff|mypy|pytest|python)$"; git status --short',
+    "grep -rn 'a|sh' src", "pytest -k eval tests/", 'git log --grep="x|node"', "echo 'eval x'",
+    "python -c \"print(eval('1 + 1'))\"", "grep foo \\| sh.txt", "ls | grep -E '(sh|bash)$'",
 ])
 def test_plain_command_allowed(policy: Policy, cmd: str) -> None:
     assert policy.check(Risk.EXEC, Target(command=cmd)).action is Action.ALLOW
+
+
+@pytest.mark.parametrize(("cmd", "code"), [
+    ('pytest -k "eval or cli"', 'pytest -k ""'),
+    ("grep -E '(a|b)' x | wc -l", "grep -E '' x | wc -l"),
+    ("sh -c 'a | b'", "sh -c \na | b\n"),  # sh -c 后面的是脚本，单独放一行
+    ('echo "$(date)" "plain"', 'echo \n$(date)\n ""'),  # 双引号里有命令替换
+    ('echo "a \\" | sh"', 'echo ""'),  # 双引号里转义的引号不算闭合
+    ("a \\| b", "a  b"),
+    ("echo 'unclosed | sh", "echo 'unclosed | sh"),  # 引号没配上：原样返回
+])
+def test_shell_code_drops_quoted_data(cmd: str, code: str) -> None:
+    assert shell_code(cmd) == code
 
 
 def test_read_only_denies_writes(workspace: Path) -> None:
