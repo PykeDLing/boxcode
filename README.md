@@ -31,7 +31,7 @@ BoxCode 把模型要跑的每条命令放进 Seatbelt 沙盒（`sandbox-exec`，
 - **借不了别的程序的手**：不能用 `open` 启动程序（LaunchServices 起来的程序不在沙盒里），不能发 Apple 事件，连不上工作区和沙盒自己临时目录以外的 unix 套接字（ssh-agent、浏览器、Docker），不能写别的程序的偏好设置，不能读剪贴板、找钥匙串，不能给沙盒外的进程发信号、往别的终端里写字
 - **环境变量只传白名单**：模型的 key、`SSH_AUTH_SOCK` 都不传给命令
 
-上面每一条都有测试，测试会真实启动沙盒去验证；其中好几条是红队实测找到的绕过（见[技术方案 4.4](docs/design.md#44-沙盒sandboxseatbeltpy)）。沙盒规则的写法来自我的另一个项目 [MacBox](https://github.com/PykeDLing/macbox)，Agent 循环参考了 OpenAI Codex CLI 和 pi-mono 的设计。
+上面每一条都有测试，测试会真实启动沙盒去验证；其中好几条是红队实测找到的绕过（见[技术方案 4.4](docs/design.md#44-沙盒sandboxseatbeltpy)）。同一种办法没有沙盒跑一遍、有沙盒跑一遍的对照表也在那里：26 种办法里 19 种是没有沙盒得手、有沙盒挡住，6 种有沙盒也得手（别的进程的环境变量、黑名单以外的文件等），照实列着。沙盒规则的写法来自我的另一个项目 [MacBox](https://github.com/PykeDLing/macbox)，Agent 循环参考了 OpenAI Codex CLI 和 pi-mono 的设计。
 
 ## 评测结果
 
