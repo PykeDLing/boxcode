@@ -259,6 +259,16 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .link { border: 0; background: none; padding: 0; color: var(--accent-ink); cursor: pointer; font-size: 12px; }
 
 .error { margin-top: 12px; padding: 8px 10px; border-radius: 6px; background: var(--critical-bg); color: var(--critical-ink); }
+/* 现在就做不了的事（没有 key）：放在表单最上面 */
+.notice {
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--warning);
+  border-radius: 6px;
+  color: var(--warning-ink);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
 
 /* ---- 空状态 ---- */
 
@@ -291,6 +301,11 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .tone-accent .badge-icon { animation: pulse 1.4s ease-in-out infinite; }
 
 @keyframes pulse { 50% { opacity: 0.35; } }
+
+/* 时间线下面的一行：现在在做什么（事件要等做完才有，做的时候时间线上什么都没有） */
+.now { display: flex; align-items: baseline; gap: 8px; padding: 6px 0 0 80px; color: var(--ink-2); font-size: 12.5px; }
+.now-dot { color: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.now .mono { overflow-wrap: anywhere; }
 
 /* ---- 一次运行 ---- */
 
@@ -372,6 +387,7 @@ textarea.input { resize: vertical; line-height: 1.5; }
 /* 要确认的命令整段显示：不能让几十个空行把真正的内容藏到滚动区外面 */
 .approval .pre { max-height: none; }
 .approval-meta { margin-top: 6px; color: var(--ink-3); font-size: 12px; }
+.approval-note { margin-top: 6px; color: var(--ink-2); font-size: 12px; }
 
 /* ---- 时间线 ---- */
 
@@ -485,7 +501,9 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .block-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .block-head h2 { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 
-.task-list { display: flex; flex-direction: column; gap: 2px; }
+.task-list { display: flex; flex-direction: column; gap: 2px; margin-top: 12px; }
+.block .actions { margin-top: 0; }
+#e-pick-hint { margin-top: 8px; }
 .task-item {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);

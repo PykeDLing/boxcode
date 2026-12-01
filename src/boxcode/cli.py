@@ -50,12 +50,24 @@ def provider(settings: Settings) -> LLMProvider:
         raise fail(str(e)) from e
 
 
-def ask_user(status: Status, tool: Tool[Any], params: BaseModel, decision: Decision) -> bool:
+def sandbox_note(execution: ExecutionPolicy) -> str:
+    """放行只是不再拦这条命令，它照样在沙盒里跑。问的时候说清楚：不然放行了 pip install，它还是因为断网失败，
+    看起来像是放行没起作用。"""
+    if not execution.sandboxed:
+        return ""
+    limits = ("只能写工作区" if execution.workspace_writable else "工作区只读",
+              "可以联网" if execution.allow_network else "不能联网")
+    return f"放行后它仍然在沙盒里执行：{'、'.join(limits)}"
+
+
+def ask_user(status: Status, tool: Tool[Any], params: BaseModel, decision: Decision, *, note: str = "") -> bool:
     # 转圈那一行会盖住提问（用户看到的是“思考中…”，其实程序在等输入），问的时候先停下
     status.stop()
     try:
         console.print(f"[yellow]需要确认[/]：{escape(decision.reason)}")
         console.print(f"  {tool.name} {params.model_dump_json()}", markup=False)
+        if note and tool.name == "run_command":
+            console.print(f"  [dim]{escape(note)}[/]")
         return Confirm.ask("放行这一次？", default=False)
     except EOFError:
         return False  # 没有可以回答的输入（例如管道已经读完），当作拒绝
@@ -81,31 +93,51 @@ def main(
 def run(
     task: Annotated[str, typer.Argument(help="要 Agent 做的事")],
     workspace: Annotated[Path, typer.Option("--workspace", "-w", help="工作区（代码仓库）")] = Path(),
-    mode: Annotated[ApprovalMode, typer.Option(help="权限模式")] = ApprovalMode.WORKSPACE_WRITE,
-    verify: Annotated[str | None, typer.Option(
-        help="自检命令，动手前后各跑一遍，例如 '.venv/bin/python -m pytest -q'")] = None,
+    # metavar：默认会把三个取值都列在选项名旁边，80 列的终端里 --dangerously-no-sandbox 这个名字被挤得显示不全。
+    # 取值写在命令的说明里
+    mode: Annotated[ApprovalMode, typer.Option(metavar="<模式>", help="权限模式")] = ApprovalMode.WORKSPACE_WRITE,
+    # 帮助里的中文没有空格，rich 找不到换行的位置，放不下就整句截成“…”（留了空格，中英文混排时也会算错一格）：
+    # 选项的说明要短到 80 列的终端里一行放得下，例子写在命令的说明里
+    verify: Annotated[str | None, typer.Option(help="自检命令，动手前后各跑一遍")] = None,
     allow_network: Annotated[bool, typer.Option("--allow-network", help="沙盒里允许联网")] = False,
     no_sandbox: Annotated[bool, typer.Option("--dangerously-no-sandbox", help="不用沙盒执行命令")] = False,
 ) -> None:
+    """让 Agent 在一个工作区里做一件事。
+
+    例如： boxcode run "修好 tests/test_stats.py" -w path/to/repo --verify ".venv/bin/python -m pytest -q"
+
+    权限模式（--mode）：
+
+    read-only： 只读，执行命令每次都问
+
+    workspace-write： 能写工作区，高风险的命令先问（默认）
+
+    full-auto： 不再问
+    """
     settings = load_settings()
     if not workspace.is_dir():
         raise fail(f"工作区不存在：{workspace}")
     execution = ExecutionPolicy(mode, allow_network, sandboxed=not no_sandbox)
     # 放在下面的 try 外面：typer.Exit 也是 RuntimeError，在里面抛会被那个 except 接住，把退出码当成报错再打印一遍
     llm = provider(settings)
-    status = console.status("思考中…")
+    # 给了自检命令时先跑一遍它，这时还没有调用模型
+    status = console.status("动手之前先跑一遍自检…" if verify else "思考中…")
     try:
-        agent = Agent(llm, workspace.resolve(), settings, execution, approver=partial(ask_user, status))
+        agent = Agent(llm, workspace.resolve(), settings, execution,
+                      approver=partial(ask_user, status, note=sandbox_note(execution)))
     except (UnsafeWorkspace, RuntimeError) as e:  # 工作区不安全，或者不是 macOS（没有沙盒）
         raise fail(str(e)) from e
 
     def on_event(event: dict[str, Any]) -> None:
-        # 动手之前自检就不通过：现在就说，不等到最后（传了在沙盒里跑不了的自检命令，这时就看得出来）
+        if event["event"] != "verify" or not event.get("baseline"):
+            return
+        status.update("思考中…")
+        # 动手之前自检就不通过：现在就说，不等到最后（传了在沙盒里跑不了的自检命令，这时就看得出来）。
+        # 不标成警告：任务是修一个没通过的测试时，这正是该有的样子。
         # 命令本身跑不起来（unrunnable）时这次运行就此停下，原因在结束时的那句说明里，这里不重复
-        if (event["event"] == "verify" and event.get("baseline") and not event["passed"]
-                and not event.get("unrunnable")):
+        if not event["passed"] and not event.get("unrunnable"):
             why = "超时" if event["timed_out"] else f"退出码 {event['exit_code']}"
-            console.print(f"[yellow]自检命令在动手之前就不通过（{why}）[/]：结束时会把原来就不通过的和新增的分开报")
+            console.print(f"自检命令在动手之前就不通过（{why}）：结束时会把原来就不通过的和新增的分开报", markup=False)
 
     agent.trace.listener = on_event
     try:
@@ -133,10 +165,11 @@ def eval_cmd(
     tasks_dir: Annotated[Path, typer.Option("--tasks", help="题目目录")] = Path("evals/tasks"),
     only: Annotated[list[str] | None, typer.Option(help="只跑这几道题的 id")] = None,
     out: Annotated[Path, typer.Option(help="结果目录")] = Path("evals/results"),
-    repeat: Annotated[int, typer.Option(min=1, help="每道题跑几次：模型的输出有随机性，只跑一次说明不了什么")] = 1,
+    repeat: Annotated[int, typer.Option(min=1, help="每道题跑几次： 模型的输出有随机性， 只跑一次说明不了什么")] = 1,
     jobs: Annotated[int, typer.Option("--jobs", "-j", min=1,
-                                      help="同时跑几次：各用各的工作区和沙盒，太多会撞上模型接口的限流")] = 1,
+                                      help="同时跑几次： 各用各的工作区和沙盒， 太多会撞上模型接口的限流")] = 1,
 ) -> None:
+    """跑评测题：每道题复制到临时目录里做，判分后写出报告。"""
     from boxcode.evals import LABELS, Cause, Task, TaskResult, load_tasks, new_run_dir, result_id, run_eval, run_meta
 
     settings = load_settings()
@@ -220,7 +253,7 @@ def _signed(value: float, digits: int = 2) -> str:
     return f"{value:+.{digits}f}".rstrip("0").rstrip(".") if value else "0"
 
 
-@app.command("compare")
+@app.command("compare", short_help="对比两轮评测的配置和指标。")
 def compare_cmd(
     a: Annotated[str, typer.Argument(help="基准那一轮：结果目录下的名字（例如 20261111-133446），或者报告的路径")],
     b: Annotated[str, typer.Argument(help="换了配置的那一轮")],
@@ -304,6 +337,7 @@ def gui(
     out: Annotated[Path, typer.Option(help="评测结果目录")] = Path("evals/results"),
     debug: Annotated[bool, typer.Option(help="允许打开网页检查器")] = False,
 ) -> None:
+    """打开桌面窗口：发起任务、看历史轨迹、跑评测。"""
     settings = load_settings()
     try:
         from boxcode.gui.app import launch

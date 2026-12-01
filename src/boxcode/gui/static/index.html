@@ -46,6 +46,7 @@
       </header>
       <div class="split">
         <form class="pane form-pane" id="run-form" autocomplete="off">
+          <p class="notice llm-warn" role="status" hidden></p>
           <fieldset id="run-fields">
             <div class="field">
               <label class="label" for="f-workspace">工作区</label>
@@ -70,7 +71,7 @@
             </div>
             <div class="field">
               <label class="label" for="f-verify">自检命令<span class="optional">可选</span></label>
-              <input id="f-verify" class="input mono" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder="python -m pytest -q">
+              <input id="f-verify" class="input mono" spellcheck="false" autocorrect="off" autocapitalize="off" placeholder=".venv/bin/python -m pytest -q">
               <p class="hint">动手之前和模型说做完后各在沙盒里跑一遍；没通过就把输出交回去继续修。写工作区里能直接运行的程序，例如 <span class="mono">.venv/bin/python -m pytest -q</span>。</p>
             </div>
             <label class="check">
@@ -125,15 +126,17 @@
       <div class="split">
         <div class="pane list-pane">
           <div class="block">
+            <p class="notice llm-warn" role="status" hidden></p>
             <div class="block-head">
               <h2>题目</h2>
-              <button type="button" class="link" id="e-toggle-all">全不选</button>
+              <button type="button" class="link" id="e-toggle-all">全选</button>
             </div>
-            <ul class="task-list" id="e-tasks"></ul>
+            <!-- 按钮在列表上面：题目有二十多道，放在下面要滚到底才看得见 -->
             <div class="actions">
               <button type="button" class="btn primary" id="e-start">运行所选</button>
               <button type="button" class="btn danger" id="e-stop" hidden>停止</button>
             </div>
+            <p class="hint" id="e-pick-hint">勾选要跑的题目。每道题都会调用模型，第一次可以只选一道试试。</p>
             <div class="eval-options" id="e-options">
               <label class="repeat" title="模型的输出有随机性，只跑一次说明不了什么">每题
                 <select id="e-repeat" class="input">
@@ -152,6 +155,7 @@
                 </select>次</label>
             </div>
             <p class="error" id="e-error" role="alert" hidden></p>
+            <ul class="task-list" id="e-tasks"></ul>
           </div>
           <div class="block">
             <div class="block-head"><h2>历史报告</h2></div>

@@ -32,6 +32,8 @@ const FAILURE = {
   no_edit: "没有改动", untested: "改完没有检查", known_failing: "检查没过就交了", hidden_tests: "只过了看得见的测试",
   wrong_fix: "检查过了，判分没过",
 };
+// 结束时那段文字是谁说的：只有模型自己收尾的才是“Agent 的总结”，崩溃、接口出错时那是报错
+const FINAL_TITLE = { crashed: "BoxCode 自己出错了", error: "模型接口出错", refused: "模型拒绝了，它的回复", cancelled: "" };
 const DECISION = {
   allow: { label: "放行", tone: "good" },
   deny: { label: "拒绝", tone: "critical" },
@@ -256,15 +258,17 @@ function timelineItem(e, t0) {
     }
     case "verify":
       dot = e.passed ? "good" : "critical";
-      // baseline：动手之前先跑的那一次。不通过不算出错，只是告诉你最后的失败里哪些原来就有
-      if (e.baseline) dot = e.passed ? "good" : "warning";
+      // baseline：动手之前先跑的那一次。不通过不算出错，也不标成警告（任务是修一个没通过的测试时，这正是该有的样子），
+      // 只是告诉你最后的失败里哪些原来就有
+      if (e.baseline) dot = e.passed ? "good" : "ink";
       // unrunnable：命令本身没跑起来（找不到命令、不能执行），这次运行会就此停下，不调用模型
       if (e.baseline && e.unrunnable) dot = "critical";
       title = [h("strong", { text: e.baseline
-        ? (e.passed ? "动手前自检通过" : e.unrunnable ? "自检命令跑不起来" : "动手前自检就不通过")
+        ? (e.passed ? "动手前自检通过" : e.unrunnable ? "自检命令跑不起来" : "动手前自检不通过")
         : (e.passed ? "自检通过" : "自检未通过") }),
         h("span", { class: "tool-target mono", text: e.command })];
       meta.push(e.timed_out ? "超时" : `退出码 ${e.exit_code}${e.unrunnable ? (e.exit_code === 127 ? "：找不到命令" : "：命令不能执行") : ""}`);
+      if (e.baseline && !e.passed && !e.unrunnable) meta.push("拿它当基准：做完后再跑一遍，原来就不通过的和新增的分开报");
       detail = outputDetail(e, Boolean(e.baseline && e.unrunnable));
       if (!e.passed && Array.isArray(e.failures) && e.failures.length) {
         const fresh = Array.isArray(e.new_failures) ? e.new_failures.length : null;
@@ -290,6 +294,9 @@ function timelineItem(e, t0) {
       // 次数用 llm_calls：轮数用完后要总结的那一次不算一轮，turns 会比上面“模型调用”的数少 1
       meta.push(`调用模型 ${e.llm_calls ?? e.turns ?? "—"} 次 · 修正 ${e.fix_rounds ?? 0} 轮`);
       if (e.check_note) meta.push(e.check_note);
+      if (typeof e.traceback === "string" && e.traceback) {
+        detail = h("details", null, h("summary", { text: "异常栈" }), h("div", { class: "tl-detail" }, pre(e.traceback)));
+      }
       break;
     }
     default:
@@ -314,18 +321,24 @@ class RunView {
     this.final = h("div", { class: "final", hidden: true });
     this.plan = h("div", { class: "plan-panel", hidden: true });
     this.timeline = h("ol", { class: "timeline" });
+    this.now = h("div", { class: "now", hidden: true });
     this.el = h("div", { class: "run-view" },
       this.approvals, this.head, this.tiles, this.final, this.plan,
-      h("h3", { class: "section-title", text: "执行过程" }), this.timeline);
+      h("h3", { class: "section-title", text: "执行过程" }), this.timeline, this.now);
     this.events = [];
     this.live = false;
     this.pendingTask = "";
+    this.verifyCommand = null;
+    this.baseline = false;
   }
 
-  load(events, { live = false, task = "" } = {}) {
+  // verifyCommand：这次运行的自检命令（没有给就是 null）；baseline：动手之前要不要先跑一遍它
+  load(events, { live = false, task = "", verifyCommand = null, baseline = false } = {}) {
     this.events = [];
     this.live = live;
     this.pendingTask = task;
+    this.verifyCommand = verifyCommand;
+    this.baseline = baseline;
     this.timeline.replaceChildren();
     this.approvals.replaceChildren();
     for (const e of events) this.add(e, false);
@@ -392,16 +405,34 @@ class RunView {
       })),
     ] : []));
 
+    // 自检可能要跑很久，跑完才有事件：这段时间说一声在做什么，不然页面上什么都不动。
+    // 两个时候：动手之前的那一遍（还没有别的事件），和模型说做完之后的那一遍（最后一条是没有调用工具的模型调用）
+    let checking = null;
+    if (this.live && this.verifyCommand) {
+      const last = this.events[this.events.length - 1];
+      const begun = this.events.some((e) => e.event === "verify" || e.event === "llm_call" || e.event === "run_end");
+      if (this.baseline && !begun) checking = ["正在跑动手前的自检 ", "，跑完才开始调用模型"];
+      else if (last && last.event === "llm_call" && !(last.tool_calls || []).length && last.stop_reason !== "refusal") {
+        checking = ["模型说做完了，正在跑自检 ", ""];
+      }
+    }
+    this.now.hidden = !checking;
+    this.now.replaceChildren(...(checking ? [
+      h("span", { class: "now-dot", "aria-hidden": "true", text: "●" }),
+      h("span", null, checking[0], h("span", { class: "mono", text: this.verifyCommand }), checking[1]),
+    ] : []));
+
     const text = end ? end.final_message || end.error : null;
     // check_note：自检和动手之前比怎么样。和总结放在一起，不然只在时间线最底下，
     // 上面看到的是红色的“自检未通过”，要翻到底才知道没通过的是原来就不通过的
     const note = end ? end.check_note : null;
     this.final.hidden = !text && !note;
     if (text || note) {
-      const isError = Boolean(text) && !end.final_message;
+      const isError = Boolean(text) && (!end.final_message || end.status === "crashed" || end.status === "error");
+      const title = lookup(FINAL_TITLE, end.status) ?? (end.final_message ? "Agent 的总结" : "错误");
       this.final.className = `final${isError ? " is-error" : ""}`;
       this.final.replaceChildren(...[  // replaceChildren 会把 null 写成文字，先去掉
-        text ? h("div", { class: "final-title", text: isError ? "错误" : "Agent 的总结" }) : null,
+        text && title ? h("div", { class: "final-title", text: title }) : null,
         text ? h("div", { class: "final-body" }, richText(text)) : null,
         note ? h("div", { class: `final-note${text ? " after-text" : ""}`, text: note }) : null,
       ].filter(Boolean));
@@ -416,6 +447,8 @@ const state = {
   mode: "workspace-write",
   running: false,
   stopping: false,
+  verifyBaseline: true, // 给了自检命令时，动手之前先跑一遍（BOXCODE_VERIFY_BASELINE）
+  runPolicy: { mode: "workspace-write", network: false }, // 正在跑的这次运行的权限模式和网络开关
   approvals: new Map(), // id → 卡片
   runs: [],
   runsLoaded: false,
@@ -559,7 +592,8 @@ async function startRun(event) {
   state.running = true;
   $("run-empty").hidden = true;
   liveView.el.hidden = false;
-  liveView.load([], { live: true, task: request.task });
+  state.runPolicy = { mode: request.mode, network: request.allow_network };
+  liveView.load([], { live: true, task: request.task, verifyCommand: request.verify, baseline: state.verifyBaseline });
   for (const card of state.approvals.values()) card.remove();
   state.approvals.clear();
   updateRunControls();
@@ -579,7 +613,9 @@ async function startRun(event) {
     updateRunControls();
     updateNav();
     showRunError(res.error);
+    return;
   }
+  setLlmWarning(null); // 模型接口这次建起来了，开窗口时的那条提示已经过时
 }
 
 async function stopRun() {
@@ -601,6 +637,10 @@ function approvalCard(msg) {
     h("button", { type: "button", class: "btn primary small", text: "放行这一次", disabled: true, onclick: (e) => answer(e, true) }),
     h("button", { type: "button", class: "btn small", text: "拒绝", disabled: true, onclick: (e) => answer(e, false) }),
   ];
+  // 放行只是不再拦这条命令，它照样在沙盒里跑：不说的话，放行了 pip install 它还是因为断网失败，像是放行没起作用
+  const { mode, network } = state.runPolicy;
+  const sandboxNote = msg.tool !== "run_command" ? null
+    : `放行后它仍然在沙盒里执行：${mode === "read-only" ? "工作区只读" : "只能写工作区"}、${network ? "可以联网" : "不能联网（装依赖、git push 这类要联网的命令，放行了也会失败）"}。`;
   const card = h("div", { class: "approval", role: "alertdialog", "aria-label": `需要确认：${msg.reason}`, tabindex: "-1" },
     h("div", { class: "approval-head" },
       h("span", { class: "badge tone-warning" }, h("span", { class: "badge-icon", "aria-hidden": "true", text: "!" }), "需要确认"),
@@ -608,6 +648,7 @@ function approvalCard(msg) {
       h("code", { class: "tool-name", text: msg.tool })),
     pre(revealInvisible(body)),
     h("div", { class: "approval-meta", text: `${lines} 行，${body.length} 个字符` }),
+    sandboxNote ? h("div", { class: "approval-note", text: sandboxNote }) : null,
     h("div", { class: "actions" }, ...buttons));
   setTimeout(() => buttons.forEach((b) => { b.disabled = false; }), APPROVAL_ARM_MS);
   setTimeout(() => card.focus(), 0);
@@ -664,7 +705,7 @@ async function selectRun(runId) {
 async function loadEval() {
   const [tasks] = await Promise.all([api().list_tasks(), loadReports()]);
   state.tasks = tasks;
-  if (!state.evalLoaded) state.selectedTasks = new Set(tasks.map((t) => t.id));
+  // 默认一道都不选：每道题都要调用模型，不能让第一次打开的人一点“运行所选”就把二十多道全跑了
   state.evalLoaded = true;
   renderTasks();
   if (!state.selectedReport && state.reports.length) await selectReport(state.reports[0].id);
@@ -709,6 +750,7 @@ function updateEvalControls() {
   $("e-start").textContent = n ? `运行所选（${n} 道）` : "运行所选";
   $("e-stop").hidden = !state.evalRunning;
   $("e-options").hidden = state.evalRunning;
+  $("e-pick-hint").hidden = state.evalRunning || n > 0;
   $("e-toggle-all").textContent = n === state.tasks.length && n > 0 ? "全不选" : "全选";
   $("e-toggle-all").disabled = state.evalRunning;
   for (const box of $("e-tasks").querySelectorAll("input")) box.disabled = state.evalRunning;
@@ -878,6 +920,20 @@ async function showEvalTrace(taskId) {
   if (section) section.replaceChildren(evalTraceView.el);
 }
 
+// 路径放不下时输入框只显示开头，几个仓库的路径开头都一样：不在编辑的时候滚到末尾，看得到是哪个目录
+function showPathEnd(input) {
+  input.title = input.value;
+  if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
+}
+
+// 模型现在用不了（没有 key、没有登录）：在“新任务”和“评测”最上面说，不等点了开始才报
+function setLlmWarning(message) {
+  for (const el of document.querySelectorAll(".llm-warn")) {
+    el.hidden = !message;
+    el.textContent = message ? `${message}。配置好之后重新打开这个窗口。` : "";
+  }
+}
+
 // ---- 启动 ----
 
 async function init() {
@@ -891,6 +947,10 @@ async function init() {
 
   const info = await api().info();
   $("f-workspace").value = info.cwd;
+  showPathEnd($("f-workspace"));
+  $("f-workspace").addEventListener("blur", (e) => showPathEnd(e.target));
+  state.verifyBaseline = info.verify_baseline !== false;
+  setLlmWarning(info.llm_error);
   const rows = [
     ["模型", info.model],
     ["接口", info.provider],
@@ -912,7 +972,10 @@ async function init() {
   });
   $("f-pick").addEventListener("click", async () => {
     const path = await api().pick_folder();
-    if (path) $("f-workspace").value = path;
+    if (path) {
+      $("f-workspace").value = path;
+      showPathEnd($("f-workspace"));
+    }
   });
   $("f-network").addEventListener("change", (e) => { $("f-network-warn").hidden = !e.target.checked; });
   $("f-stop").addEventListener("click", () => stopRun().catch(showError));

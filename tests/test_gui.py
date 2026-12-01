@@ -121,6 +121,21 @@ def test_load_run_rejects_paths(settings: Settings, tmp_path: Path, bad: str) ->
     assert make_api(settings, tmp_path, Page()).load_run(bad) == []
 
 
+def test_info_says_up_front_when_the_model_cannot_be_used(settings: Settings, tmp_path: Path) -> None:
+    # 没有 key 时一打开窗口就说，不等写完任务点“开始”才报；页面上“新任务”和“评测”各有一处显示它
+    info = make_api(settings, tmp_path, Page()).info()
+    assert info["llm_error"] is None
+    assert info["verify_baseline"] is True
+
+    def no_key(_: Settings) -> LLMProvider:
+        raise LLMUnavailable("没有配置 API key")
+
+    api = GuiApi(settings, TASKS, tmp_path / "results", Page().push, make_llm=no_key)
+    assert api.info()["llm_error"] == "没有配置 API key"
+    assert page_html().count('class="notice llm-warn"') == 2
+    assert "setLlmWarning(info.llm_error)" in page_html()
+
+
 def test_start_run_validates_before_starting(settings: Settings, tmp_path: Path, workspace: Path) -> None:
     api = make_api(settings, tmp_path, Page())
     assert "工作区不存在" in api.start_run({"task": "x", "workspace": str(tmp_path / "missing")})["error"]

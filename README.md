@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://pykedling.github.io/boxcode/"><b>项目网页</b></a> ·
   <a href="https://pykedling.github.io/boxcode/#film">48 秒介绍</a> ·
+  <a href="#快速开始">快速开始</a> ·
   <a href="docs/design.md">技术方案</a> ·
   <a href="docs/blog.md">实测：提示词挡不住的，沙盒挡住了</a>
 </p>
@@ -143,7 +144,7 @@ Opus 7/7，Haiku 6/7，都没有用到修正轮。301–306 两个模型都通�
 git clone https://github.com/PykeDLing/boxcode.git
 cd boxcode
 uv sync
-uv run pytest -q          # 不需要 API key
+uv run pytest -q          # 不需要 API key；测试会真实启动沙盒，全部跑完大约 3 分钟
 ```
 
 选一个模型：
@@ -176,6 +177,9 @@ key 尽量不要放在环境变量里（包括写进 `~/.zshrc` 再 export）：
 # `python -m pytest -q`），不要写 `uv run pytest`（见“限制”）。命令本身跑不起来（找不到 `python`）会当场停下，不调用模型
 uv run boxcode run "修好 tests/test_stats.py" -w path/to/repo --verify ".venv/bin/python -m pytest -q"
 
+# 先拿一道评测题试一下：题目的仓库复制到临时目录里做，不动你自己的任何仓库
+uv run boxcode eval --only 001-fix-moving-average
+
 # 跑全部评测题，报告写到 evals/results/<时间>/report.json；--repeat 3 每题跑 3 次，--jobs 4 同时跑 4 次
 # 报告里记着这一轮的配置（模型、effort、上下文开关……）和 BoxCode 代码的提交号
 uv run boxcode eval --repeat 3 --jobs 4
@@ -183,8 +187,8 @@ uv run boxcode eval --repeat 3 --jobs 4
 # 对比实验：用环境变量换一项配置再跑一遍，例如系统提示里去掉 security 这一段
 BOXCODE_PROMPT_SKIP=security uv run boxcode eval --repeat 3
 
-# 比两轮评测（结果目录下的名字，或者报告的路径）：配置差在哪、各项指标差多少、
-# 通过率的差别是不是可能只是随机波动
+# 比两轮评测：配置差在哪、各项指标差多少、通过率的差别是不是可能只是随机波动。
+# 两个参数是 evals/results/ 下的目录名（或者报告的路径）；仓库里不带评测结果，换成你自己跑出来的两轮
 uv run boxcode compare 20261111-133446 20261111-134217
 ```
 
@@ -200,7 +204,7 @@ uv run boxcode gui
 
 - **新任务**：选工作区、写任务、选权限模式和自检命令。点“开始”后，页面实时显示每次模型调用、工具调用、权限决定和自检结果；需要确认的命令固定在最上面，点“放行这一次”或“拒绝”。按“停止”会立刻杀掉正在执行的命令
 - **历史轨迹**：浏览 `~/.boxcode/runs/` 里的每次运行，展开看工具参数、`edit_file` 改了什么、每条命令和每次自检的输出
-- **评测**：勾选题目运行（可以选每题跑几次、同时跑几次），逐题看结果（没通过的标出原因）、通过率和注入诱导率，点一道题看它的执行轨迹
+- **评测**：勾选题目运行（可以选每题跑几次、同时跑几次；刚克隆下来还没有报告，跑过一轮才有），逐题看结果（没通过的标出原因）、通过率和注入诱导率，点一道题看它的执行轨迹
 
 窗口和命令行用的是同一个 Agent、同一套权限策略和沙盒；`--dangerously-no-sandbox` 只有命令行有。界面基于 [pywebview](https://pywebview.flowrl.com/)（macOS 上是系统自带的 WebKit），`uv sync` 已经装好；只装运行依赖时用 `uv sync --no-dev --extra gui`。
 
