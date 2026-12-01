@@ -1,6 +1,7 @@
 """命令行：前两个问题是在终端里端到端跑的时候发现的。"""
 
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -13,7 +14,7 @@ from boxcode import __version__, cli
 from boxcode.config import Settings
 from boxcode.llm.base import LLMResponse, LLMUnavailable, Message, ToolSpec
 from boxcode.llm.scripted import ScriptedProvider, call
-from boxcode.policy import Action, Decision
+from boxcode.policy import Action, ApprovalMode, Decision, ExecutionPolicy
 from boxcode.tools import RunCommand
 from tests.conftest import macos_only
 
@@ -39,6 +40,43 @@ def test_ask_user_pauses_spinner_and_eof_means_no(monkeypatch: pytest.MonkeyPatc
     params = RunCommand.Params(command="curl x")
     assert cli.ask_user(cast(Status, status), RunCommand(), params, Decision(Action.ASK, "高风险命令")) is False
     assert status.calls == ["stop", "start"]
+
+
+def test_ask_user_says_the_command_stays_in_the_sandbox(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 新用户放行了 pip install，它还是失败（沙盒里断网），看起来像放行没起作用：问的时候就说清楚
+    monkeypatch.setattr("boxcode.cli.Confirm.ask", lambda *_, **__: True)
+    note = cli.sandbox_note(ExecutionPolicy(ApprovalMode.WORKSPACE_WRITE))
+    assert note == "放行后它仍然在沙盒里执行：只能写工作区、不能联网"
+    params = RunCommand.Params(command="pip install pytest")
+    decision = Decision(Action.ASK, "装依赖")
+    assert cli.ask_user(cast(Status, FakeStatus()), RunCommand(), params, decision, note=note) is True
+    assert note in capsys.readouterr().out.replace("\n", "")
+
+    read_only = cli.sandbox_note(ExecutionPolicy(ApprovalMode.READ_ONLY, allow_network=True))
+    assert read_only == "放行后它仍然在沙盒里执行：工作区只读、可以联网"
+    assert cli.sandbox_note(ExecutionPolicy(sandboxed=False)) == ""  # 不开沙盒时没有这回事
+
+
+def test_help_fits_an_80_column_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 帮助里的中文没有空格，rich 换不了行，放不下的说明被截成“…”，--dangerously-no-sandbox 这个名字也显示不全；
+    # run、eval、gui 原来在命令列表里没有说明
+    monkeypatch.setenv("COLUMNS", "80")
+
+    def help_of(*args: str) -> str:
+        # GitHub Actions 上 typer 会强制输出颜色（它看 GITHUB_ACTIONS），每一格外面包着转义序列：先去掉再比
+        return re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(cli.app, [*args, "--help"]).output)
+
+    top = help_of()
+    assert "…" not in top
+    for name in ("run", "eval", "compare", "gui"):
+        row = next(line for line in top.splitlines() if line.startswith(f"│ {name} "))
+        assert row.strip("│ ").removeprefix(name).strip(), f"{name} 在命令列表里没有说明"
+        assert "…" not in help_of(name), name
+    run_help = help_of("run")
+    assert "--dangerously-no-sandbox" in run_help
+    assert "workspace-write" in run_help  # 权限模式的取值不列在选项名旁边了，命令的说明里要有
 
 
 class Unavailable:
@@ -69,10 +107,25 @@ def test_run_says_what_the_check_was_like_before(monkeypatch: pytest.MonkeyPatch
     (workspace / "check.sh").write_text('echo "FAILED tests/test_net.py::test_bind - PermissionError"\nexit 1\n')
     script = [LLMResponse("改好了。"), LLMResponse("test_bind原来就不通过。")]
     monkeypatch.setattr(cli, "make_provider", lambda _: ScriptedProvider(script))
+    # 转圈那一行写的字：动手前的自检跑完之前还没有调用模型，不能写“思考中…”
+    spinner: list[str] = []
+    real_status, real_update = cli.console.status, Status.update
+
+    def status(text: str) -> Status:
+        spinner.append(text)
+        return real_status(text)
+
+    def update(self: Status, text: str) -> None:
+        spinner.append(text)
+        real_update(self, text)
+
+    monkeypatch.setattr(cli.console, "status", status)
+    monkeypatch.setattr(Status, "update", update)
     r = CliRunner().invoke(cli.app, ["run", "x", "-w", str(workspace), "--dangerously-no-sandbox",
                                      "--verify", "sh check.sh"])
     out = "".join(r.output.split())  # 终端窄的时候会折行
     assert r.exit_code == cli.EXIT_NOT_DONE and "verify_failed" in out
+    assert spinner == ["动手之前先跑一遍自检…", "思考中…"]
     assert "自检命令在动手之前就不通过（退出码1）" in out
     assert out.index("自检命令在动手之前就不通过") < out.index("verify_failed") < out.index("test_bind原来就不通过。")
     assert "这次没通过的1项，动手之前就不通过：tests/test_net.py::test_bind" in out

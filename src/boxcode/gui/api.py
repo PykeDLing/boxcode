@@ -145,10 +145,17 @@ class GuiApi:
         def short(p: Path) -> str:  # 只用来显示：主目录写成 ~
             return f"~/{p.relative_to(home)}" if p.is_relative_to(home) else str(p)
 
+        # 模型现在用不用得了（没有 key、没有登录）：一打开窗口就说，不等写完任务点“开始”才报
+        try:
+            self._make_llm(s)
+            llm_error = None
+        except LLMUnavailable as e:
+            llm_error = str(e)
         return {
             "provider": s.provider, "model": s.model, "effort": s.effort if s.provider == "anthropic" else None,
             "runs_dir": short(s.runs_dir), "tasks_dir": short(self._tasks_dir), "results_dir": short(self._results_dir),
             "cwd": str(Path.cwd()), "sandbox": "seatbelt" if sys.platform == "darwin" else None,
+            "llm_error": llm_error, "verify_baseline": s.verify_baseline,
         }
 
     def pick_folder(self) -> str | None:
