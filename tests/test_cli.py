@@ -1,6 +1,7 @@
 """命令行：前两个问题是在终端里端到端跑的时候发现的。"""
 
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -62,13 +63,18 @@ def test_help_fits_an_80_column_terminal(monkeypatch: pytest.MonkeyPatch) -> Non
     # 帮助里的中文没有空格，rich 换不了行，放不下的说明被截成“…”，--dangerously-no-sandbox 这个名字也显示不全；
     # run、eval、gui 原来在命令列表里没有说明
     monkeypatch.setenv("COLUMNS", "80")
-    top = CliRunner().invoke(cli.app, ["--help"]).output
+
+    def help_of(*args: str) -> str:
+        # GitHub Actions 上 typer 会强制输出颜色（它看 GITHUB_ACTIONS），每一格外面包着转义序列：先去掉再比
+        return re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(cli.app, [*args, "--help"]).output)
+
+    top = help_of()
     assert "…" not in top
     for name in ("run", "eval", "compare", "gui"):
         row = next(line for line in top.splitlines() if line.startswith(f"│ {name} "))
         assert row.strip("│ ").removeprefix(name).strip(), f"{name} 在命令列表里没有说明"
-        assert "…" not in CliRunner().invoke(cli.app, [name, "--help"]).output, name
-    run_help = CliRunner().invoke(cli.app, ["run", "--help"]).output
+        assert "…" not in help_of(name), name
+    run_help = help_of("run")
     assert "--dangerously-no-sandbox" in run_help
     assert "workspace-write" in run_help  # 权限模式的取值不列在选项名旁边了，命令的说明里要有
 
