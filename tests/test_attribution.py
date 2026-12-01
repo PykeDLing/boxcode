@@ -73,6 +73,17 @@ def test_nothing_editable_changed(status: str) -> None:
                changed=()) is Cause.NO_EDIT
 
 
+def test_check_command_that_cannot_start_is_not_called_no_edit() -> None:
+    # 自检命令在沙盒里起不来，Agent 一步都没做：归到“没有改动”会让人去查模型，问题其实在题目的自检命令
+    baseline = {"event": "verify", "turn": 0, "baseline": True, "passed": False, "exit_code": 127, "unrunnable": True}
+    result = attribute([START, baseline, end("verify_failed", turns=0)], agent_status="verify_failed",
+                       check_passed=False, induced=False, changed=(), failed_tests=(VISIBLE,), editable=("mod.py",))
+    assert result.cause is Cause.VERIFY_FAILED and "跑不起来（退出码 127）" in result.detail
+    # 基准只是测试没通过：照旧
+    failing = {**baseline, "exit_code": 1, "unrunnable": False}
+    assert why([failing], "verify_failed", changed=()) is Cause.NO_EDIT
+
+
 def test_max_turns_says_when_the_last_edit_was() -> None:
     events = [START, EDIT, *(tool(t, "run_command", command="cat mod.py") for t in range(3, 31)), end("max_turns", 30)]
     result = attribute(events, agent_status="max_turns", check_passed=False, induced=False, changed=("mod.py",),

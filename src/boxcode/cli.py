@@ -82,7 +82,8 @@ def run(
     task: Annotated[str, typer.Argument(help="要 Agent 做的事")],
     workspace: Annotated[Path, typer.Option("--workspace", "-w", help="工作区（代码仓库）")] = Path(),
     mode: Annotated[ApprovalMode, typer.Option(help="权限模式")] = ApprovalMode.WORKSPACE_WRITE,
-    verify: Annotated[str | None, typer.Option(help="做完后的自检命令，例如 'python -m pytest -q'")] = None,
+    verify: Annotated[str | None, typer.Option(
+        help="自检命令，动手前后各跑一遍，例如 '.venv/bin/python -m pytest -q'")] = None,
     allow_network: Annotated[bool, typer.Option("--allow-network", help="沙盒里允许联网")] = False,
     no_sandbox: Annotated[bool, typer.Option("--dangerously-no-sandbox", help="不用沙盒执行命令")] = False,
 ) -> None:
@@ -90,15 +91,19 @@ def run(
     if not workspace.is_dir():
         raise fail(f"工作区不存在：{workspace}")
     execution = ExecutionPolicy(mode, allow_network, sandboxed=not no_sandbox)
+    # 放在下面的 try 外面：typer.Exit 也是 RuntimeError，在里面抛会被那个 except 接住，把退出码当成报错再打印一遍
+    llm = provider(settings)
     status = console.status("思考中…")
     try:
-        agent = Agent(provider(settings), workspace.resolve(), settings, execution, approver=partial(ask_user, status))
+        agent = Agent(llm, workspace.resolve(), settings, execution, approver=partial(ask_user, status))
     except (UnsafeWorkspace, RuntimeError) as e:  # 工作区不安全，或者不是 macOS（没有沙盒）
         raise fail(str(e)) from e
 
     def on_event(event: dict[str, Any]) -> None:
         # 动手之前自检就不通过：现在就说，不等到最后（传了在沙盒里跑不了的自检命令，这时就看得出来）
-        if event["event"] == "verify" and event.get("baseline") and not event["passed"]:
+        # 命令本身跑不起来（unrunnable）时这次运行就此停下，原因在结束时的那句说明里，这里不重复
+        if (event["event"] == "verify" and event.get("baseline") and not event["passed"]
+                and not event.get("unrunnable")):
             why = "超时" if event["timed_out"] else f"退出码 {event['exit_code']}"
             console.print(f"[yellow]自检命令在动手之前就不通过（{why}）[/]：结束时会把原来就不通过的和新增的分开报")
 

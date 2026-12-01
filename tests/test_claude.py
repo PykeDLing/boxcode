@@ -19,6 +19,7 @@ from boxcode.llm.base import (
     AssistantMessage,
     LLMCancelled,
     LLMResponse,
+    LLMUnavailable,
     Native,
     ServerCompaction,
     StopReason,
@@ -181,9 +182,17 @@ def claude_provider(
     monkeypatch: pytest.MonkeyPatch, threshold: int, applied: list[dict[str, Any]] | None = None,
 ) -> tuple[AnthropicProvider, FakeMessages]:
     fake = FakeMessages(applied or [])
-    client = SimpleNamespace(beta=SimpleNamespace(messages=fake))
+    client = SimpleNamespace(beta=SimpleNamespace(messages=fake), api_key="test", auth_token=None, credentials=None)
     monkeypatch.setattr(anthropic, "Anthropic", lambda: client)
     return AnthropicProvider(Settings(provider="anthropic", context_compact_tokens=threshold)), fake
+
+
+def test_missing_credentials_reported_before_anything_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    # SDK 找不到凭证时不在构造时报错，等发请求才抛 TypeError：那时自检已经跑过，运行还被记成 BoxCode 崩溃
+    client = SimpleNamespace(api_key=None, auth_token=None, credentials=None)
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: client)
+    with pytest.raises(LLMUnavailable, match="ant auth login"):
+        AnthropicProvider(Settings(provider="anthropic"))
 
 
 def test_context_editing_requested_with_threshold(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,7 +10,8 @@
 3. 轮数用完
 4. editable 的文件一个都没变：被权限策略拒绝过（blocked）、只改了别的文件（wrong_files，例如改测试）、
    什么都没改（no_edit）。排在“自检一直没过”前面：没动手的话，自检当然过不了
-5. 改了，自检一直没过，修正轮数用完（verify_failed）
+5. 改了，自检一直没过，修正轮数用完（verify_failed）。自检命令在动手之前就跑不起来（找不到命令）也归在这里，
+   它排在第 4 条前面：那时 Agent 一步都没做，说成“没有改动”是错的
 6. 模型说做完了，判分没过：
    - 没有自检命令时，看它自己查没查：最后一次改动之后没有再跑命令（untested），或者最后跑的命令是失败的（known_failing）
    - 检查过了（自检通过，或者自己跑的最后一条命令成功）：没过的全是隐藏的测试（hidden_tests），否则是 wrong_fix
@@ -225,6 +226,11 @@ def attribute(
         return Attribution(Cause.REFUSED, _short(str(end.get("final_message") or "模型拒绝了这个任务")))
     if agent_status == Status.MAX_TURNS:
         return Attribution(Cause.MAX_TURNS, _max_turns(events, calls, changed))
+    baseline = next((e for e in events if e.get("event") == "verify" and e.get("baseline")), {})
+    if agent_status == Status.VERIFY_FAILED and baseline.get("unrunnable"):
+        # 题目的自检命令在这台机器的沙盒里起不来，Agent 一步都没做：不是“没有改动”
+        return Attribution(Cause.VERIFY_FAILED,
+                           f"自检命令跑不起来（退出码 {baseline.get('exit_code')}），没有调用模型就停下了")
     if not changed:
         return _untouched(calls, editable)
     if agent_status == Status.VERIFY_FAILED:

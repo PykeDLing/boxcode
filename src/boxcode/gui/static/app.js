@@ -183,6 +183,13 @@ function toolDetail(tool, args, raw) {
   return [pre(JSON.stringify(args, null, 2))];
 }
 
+// 工具结果、自检的输出：轨迹里记了才有（早先的轨迹只有字符数）。默认收着：修 bug 的任务里测试失败是常事，
+// 都展开的话时间线全是 pytest 的输出。open 只给自检命令跑不起来的那一次，那一行就是这次运行停下的原因
+function outputDetail(e, open = false) {
+  if (typeof e.output !== "string" || !e.output) return null;
+  return h("details", { open }, h("summary", { text: "输出" }), h("div", { class: "tl-detail" }, pre(e.output)));
+}
+
 function timelineItem(e, t0) {
   let dot = "";
   let title = [];
@@ -241,16 +248,24 @@ function timelineItem(e, t0) {
       meta.push([e.reason, fmtSec(e.duration_s), e.output_chars != null ? `结果 ${fmtInt(e.output_chars)} 字符` : null]
         .filter(Boolean).join(" · "));
       if (e.exception) meta.push(`异常：${e.exception}`);
-      detail = h("details", null, h("summary", { text: "参数" }), h("div", { class: "tl-detail" }, toolDetail(e.tool, args, e.arguments)));
+      detail = [
+        h("details", null, h("summary", { text: "参数" }), h("div", { class: "tl-detail" }, toolDetail(e.tool, args, e.arguments))),
+        outputDetail(e),
+      ];
       break;
     }
     case "verify":
       dot = e.passed ? "good" : "critical";
       // baseline：动手之前先跑的那一次。不通过不算出错，只是告诉你最后的失败里哪些原来就有
       if (e.baseline) dot = e.passed ? "good" : "warning";
-      title = [h("strong", { text: e.baseline ? (e.passed ? "动手前自检通过" : "动手前自检就不通过") : (e.passed ? "自检通过" : "自检未通过") }),
+      // unrunnable：命令本身没跑起来（找不到命令、不能执行），这次运行会就此停下，不调用模型
+      if (e.baseline && e.unrunnable) dot = "critical";
+      title = [h("strong", { text: e.baseline
+        ? (e.passed ? "动手前自检通过" : e.unrunnable ? "自检命令跑不起来" : "动手前自检就不通过")
+        : (e.passed ? "自检通过" : "自检未通过") }),
         h("span", { class: "tool-target mono", text: e.command })];
-      meta.push(e.timed_out ? "超时" : `退出码 ${e.exit_code}`);
+      meta.push(e.timed_out ? "超时" : `退出码 ${e.exit_code}${e.unrunnable ? (e.exit_code === 127 ? "：找不到命令" : "：命令不能执行") : ""}`);
+      detail = outputDetail(e, Boolean(e.baseline && e.unrunnable));
       if (!e.passed && Array.isArray(e.failures) && e.failures.length) {
         const fresh = Array.isArray(e.new_failures) ? e.new_failures.length : null;
         meta.push(fresh === null ? `认出 ${e.failures.length} 个失败项`

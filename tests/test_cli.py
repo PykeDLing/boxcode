@@ -78,6 +78,30 @@ def test_run_says_what_the_check_was_like_before(monkeypatch: pytest.MonkeyPatch
     assert "这次没通过的1项，动手之前就不通过：tests/test_net.py::test_bind" in out
 
 
+def test_run_stops_when_the_check_command_cannot_start(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, home: Path,
+) -> None:
+    llm = ScriptedProvider([LLMResponse("done")])
+    monkeypatch.setattr(cli, "make_provider", lambda _: llm)
+    r = CliRunner().invoke(cli.app, ["run", "x", "-w", str(workspace), "--dangerously-no-sandbox",
+                                     "--verify", "no-such-program-here -q"])
+    out = "".join(r.output.split())
+    assert r.exit_code == cli.EXIT_NOT_DONE and not llm.seen
+    assert "自检命令跑不起来（退出码127，找不到命令）" in out and "还没有调用模型就停下了" in out
+    assert "动手之前就不通过" not in out  # 只说一遍，不再加“结束时会分开报”那一句
+
+
+def test_missing_key_is_reported_once(monkeypatch: pytest.MonkeyPatch, workspace: Path, home: Path) -> None:
+    # typer.Exit 是 RuntimeError 的子类：在检查工作区的那个 try 里抛，会被接住，报错后面多打一行“2”
+    def make(_: Settings) -> Unavailable:
+        raise LLMUnavailable("没有 API key")
+
+    monkeypatch.setattr(cli, "make_provider", make)
+    r = CliRunner().invoke(cli.app, ["run", "x", "-w", str(workspace)])
+    assert r.exit_code == cli.EXIT_USAGE and r.output.split() == ["没有", "API", "key"]
+    assert not (home / "runs").exists()
+
+
 def test_bad_config_exits_with_usage_error(monkeypatch: pytest.MonkeyPatch, workspace: Path) -> None:
     monkeypatch.setenv("BOXCODE_MAX_TURNS", "many")
     r = CliRunner().invoke(cli.app, ["run", "x", "-w", str(workspace)])
